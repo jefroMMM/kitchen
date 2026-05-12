@@ -46,9 +46,11 @@ La ruta de cocina tambien queda disponible en `http://localhost:8000/kitchen`.
 6. La pantalla `/kitchen` recibe el evento por WebSocket y muestra el pedido sin recargar.
 7. Crear mas pedidos desde la experiencia principal para verlos listados en cocina.
 8. En `/kitchen`, presionar el boton del pedido para avanzar el estado:
-   `nuevo -> en preparación -> listo`.
+   `nuevo -> en preparacion -> listo`.
+9. En `/kitchen`, modificar el inventario de ingredientes con los botones `+` y `-`.
+10. Si un ingrediente queda en `0`, el agente no debe ofrecerlo y debe responder que no hay en este momento si el cliente lo pide.
 
-La pantalla de cocina no es un mockup: esta conectada al flujo real de confirmacion del pedido. Los pedidos se crean en el backend al confirmar la orden y se transmiten por WebSocket a todos los clientes conectados a `/kitchen`.
+La pantalla de cocina no es un mockup: esta conectada al flujo real de confirmacion del pedido y al inventario en memoria del backend. Los pedidos se crean en el backend al confirmar la orden y se transmiten por WebSocket a todos los clientes conectados a `/kitchen`.
 
 ## Tecnologias usadas
 
@@ -81,6 +83,8 @@ flowchart LR
   Main["Experiencia principal"] --> Agent["Agente"]
   Agent -->|confirm_order| Backend["Backend"]
   Backend --> Store["Pedidos en memoria"]
+  Kitchen -->|update_ingredient_stock| Backend
+  Backend --> Inventory["Inventario en memoria"]
   Backend -->|order_created| KitchenWS["/kitchen-ws"]
   KitchenWS --> Kitchen["/kitchen"]
   Kitchen -->|update_order_status| Backend
@@ -92,15 +96,16 @@ Eventos realtime agregados:
 - `orders_snapshot`: se envia al abrir `/kitchen` para cargar pedidos existentes.
 - `order_created`: se emite cuando el usuario confirma un pedido desde la experiencia principal.
 - `order_status_updated`: se emite cuando cocina cambia el estado de un pedido.
+- `ingredient_stock_updated`: se emite cuando cocina cambia la cantidad de un ingrediente.
 
 ## Archivos principales modificados
 
-- `components/typescript/src/index.ts`: agrega almacenamiento temporal de pedidos, evento realtime para cocina, ruta `/kitchen`, ruta `/api/orders` y WebSocket `/kitchen-ws`.
-- `components/typescript/src/types.ts`: agrega tipos de pedidos y eventos de cocina.
+- `components/typescript/src/index.ts`: agrega almacenamiento temporal de pedidos, inventario editable, reglas del agente en español, ruta `/kitchen`, ruta `/api/orders` y WebSocket `/kitchen-ws`.
+- `components/typescript/src/types.ts`: agrega tipos de pedidos, ingredientes y eventos de cocina.
 - `components/python/src/main.py`: agrega el mismo flujo de pedidos y WebSocket de cocina para la variante Python.
 - `components/web/src/App.svelte`: agrega seleccion de vista para servir la experiencia principal o `/kitchen`.
-- `components/web/src/lib/kitchen.ts`: cliente WebSocket y store Svelte para pedidos de cocina.
-- `components/web/src/lib/components/Kitchen.svelte`: pantalla Kitchen Display System con pedidos, hora, items, estado y boton de avance.
+- `components/web/src/lib/kitchen.ts`: cliente WebSocket y stores Svelte para pedidos e inventario de cocina.
+- `components/web/src/lib/components/Kitchen.svelte`: pantalla Kitchen Display System con pedidos, hora, items, estado, boton de avance e inventario editable.
 - `components/web/src/lib/types.ts`: agrega tipos compartidos de pedidos y eventos realtime.
 - `components/web/vite.config.ts`: agrega proxy de desarrollo para `/kitchen-ws` y `/api`.
 - `README.md`: documenta ejecucion, arquitectura, pruebas manuales y guion del video.
@@ -123,7 +128,7 @@ Eventos realtime agregados:
 ### Caso 3: cambio de estado
 
 1. En `/kitchen`, presionar el boton de un pedido en estado `nuevo`.
-2. Verificar que cambia a `en preparación`.
+2. Verificar que cambia a `en preparacion`.
 3. Presionar otra vez.
 4. Verificar que cambia a `listo` y el boton queda deshabilitado.
 
@@ -132,6 +137,14 @@ Eventos realtime agregados:
 1. Abrir `/kitchen` en dos ventanas.
 2. Cambiar el estado de un pedido en una ventana.
 3. Verificar que la otra ventana recibe el cambio automaticamente por `order_status_updated`.
+
+### Caso 5: inventario en 0 afecta al agente
+
+1. Abrir `/kitchen`.
+2. Bajar un ingrediente a `0`, por ejemplo `Lechuga`.
+3. En la experiencia principal, pedir ese ingrediente.
+4. Verificar que el agente responde que no hay en este momento y ofrece alternativas disponibles.
+5. Subir el stock otra vez y verificar que vuelve a estar disponible.
 
 ## Guion sugerido para el video
 
@@ -158,7 +171,7 @@ Duracion maxima: 3 minutos.
    - Mostrar que la pantalla de cocina lista todos los pedidos correctamente.
 
 5. Cambio de estado:
-   - En `/kitchen`, cambiar un pedido de `nuevo` a `en preparación`.
+   - En `/kitchen`, cambiar un pedido de `nuevo` a `en preparacion`.
    - Luego cambiarlo a `listo`.
    - Mostrar que la UI refleja el cambio.
 
@@ -167,6 +180,8 @@ Duracion maxima: 3 minutos.
    - Explicar que el backend emite `order_created` por WebSocket.
    - Explicar que `/kitchen` escucha `/kitchen-ws`.
    - Explicar que los cambios de estado se envian como `update_order_status` y se sincronizan con `order_status_updated`.
+   - Explicar que cocina cambia el inventario con `update_ingredient_stock`.
+   - Explicar que el agente consulta inventario disponible y no ofrece ingredientes en `0`.
 
 7. Cierre:
    - Mencionar que el repositorio incluye este README.

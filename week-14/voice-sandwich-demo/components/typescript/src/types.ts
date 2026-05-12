@@ -218,7 +218,21 @@ export type VoiceAgentEvent =
   | VoiceAgentEvent.AgentEvent
   | VoiceAgentEvent.TTSChunk;
 
-export type KitchenOrderStatus = "nuevo" | "en preparación" | "listo";
+export type KitchenOrderStatus = "nuevo" | "en preparacion" | "listo";
+
+export type IngredientCategory =
+  | "pan"
+  | "vegetales"
+  | "carnes"
+  | "quesos"
+  | "aderezos";
+
+export interface KitchenIngredient {
+  id: string;
+  name: string;
+  category: IngredientCategory;
+  quantity: number;
+}
 
 export interface KitchenOrder {
   id: string;
@@ -227,13 +241,24 @@ export interface KitchenOrder {
   status: KitchenOrderStatus;
 }
 
-export type KitchenClientEvent = {
-  type: "update_order_status";
-  orderId: string;
-  status: KitchenOrderStatus;
-};
+export type KitchenClientEvent =
+  | {
+      type: "update_order_status";
+      orderId: string;
+      status: KitchenOrderStatus;
+    }
+  | {
+      type: "update_ingredient_stock";
+      ingredientId: string;
+      quantity: number;
+    };
 
 export type KitchenServerEvent =
-  | { type: "orders_snapshot"; orders: KitchenOrder[] }
+  | {
+      type: "orders_snapshot";
+      orders: KitchenOrder[];
+      ingredients: KitchenIngredient[];
+    }
   | { type: "order_created"; order: KitchenOrder }
-  | { type: "order_status_updated"; order: KitchenOrder };
+  | { type: "order_status_updated"; order: KitchenOrder }
+  | { type: "ingredient_stock_updated"; ingredient: KitchenIngredient };

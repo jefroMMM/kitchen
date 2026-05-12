@@ -1,11 +1,13 @@
 import { writable } from "svelte/store";
 import type {
+  KitchenIngredient,
   KitchenOrder,
   KitchenOrderStatus,
   KitchenServerEvent,
 } from "./types";
 
 export const kitchenOrders = writable<KitchenOrder[]>([]);
+export const kitchenIngredients = writable<KitchenIngredient[]>([]);
 export const kitchenConnectionStatus = writable<
   "connecting" | "connected" | "disconnected" | "error"
 >("disconnected");
@@ -23,14 +25,26 @@ function upsertOrder(order: KitchenOrder) {
   });
 }
 
+function upsertIngredient(ingredient: KitchenIngredient) {
+  kitchenIngredients.update((ingredients) =>
+    ingredients.map((candidate) =>
+      candidate.id === ingredient.id ? ingredient : candidate
+    )
+  );
+}
+
 function handleKitchenEvent(event: KitchenServerEvent) {
   switch (event.type) {
     case "orders_snapshot":
       kitchenOrders.set(event.orders);
+      kitchenIngredients.set(event.ingredients);
       break;
     case "order_created":
     case "order_status_updated":
       upsertOrder(event.order);
+      break;
+    case "ingredient_stock_updated":
+      upsertIngredient(event.ingredient);
       break;
   }
 }
@@ -73,10 +87,22 @@ export function updateKitchenOrderStatus(
   );
 }
 
+export function updateIngredientStock(ingredientId: string, quantity: number) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+  ws.send(
+    JSON.stringify({
+      type: "update_ingredient_stock",
+      ingredientId,
+      quantity,
+    })
+  );
+}
+
 export function getNextKitchenStatus(
   status: KitchenOrderStatus
 ): KitchenOrderStatus | null {
-  if (status === "nuevo") return "en preparación";
-  if (status === "en preparación") return "listo";
+  if (status === "nuevo") return "en preparacion";
+  if (status === "en preparacion") return "listo";
   return null;
 }

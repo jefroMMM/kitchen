@@ -12,7 +12,7 @@ import type { WSContext } from "hono/ws";
 import type WebSocket from "ws";
 import { iife, writableIterator } from "./utils";
 import { MemorySaver } from "@langchain/langgraph";
-import { HumanMessage } from "@langchain/core/messages";
+import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
@@ -20,7 +20,9 @@ import OpenAI from "openai";
 import { CARTESIA_TTS_SYSTEM_PROMPT, CartesiaTTS } from "./cartesia";
 import { AssemblyAISTT } from "./assemblyai/index";
 import type {
+  IngredientCategory,
   KitchenClientEvent,
+  KitchenIngredient,
   KitchenOrder,
   KitchenOrderStatus,
   KitchenServerEvent,
@@ -47,12 +49,59 @@ const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
 app.use("/*", cors());
 
 const kitchenOrders: KitchenOrder[] = [];
+const kitchenIngredients: KitchenIngredient[] = [
+  { id: "pan-blanco", name: "Pan blanco", category: "pan", quantity: 12 },
+  { id: "pan-integral", name: "Pan integral", category: "pan", quantity: 10 },
+  { id: "pan-centeno", name: "Pan de centeno", category: "pan", quantity: 8 },
+  { id: "lechuga", name: "Lechuga", category: "vegetales", quantity: 20 },
+  { id: "tomate", name: "Tomate", category: "vegetales", quantity: 18 },
+  { id: "cebolla", name: "Cebolla", category: "vegetales", quantity: 15 },
+  { id: "pepinillos", name: "Pepinillos", category: "vegetales", quantity: 12 },
+  { id: "pavo", name: "Pavo", category: "carnes", quantity: 10 },
+  { id: "jamon", name: "Jamon", category: "carnes", quantity: 10 },
+  { id: "res", name: "Carne de res", category: "carnes", quantity: 8 },
+  { id: "pollo", name: "Pollo", category: "carnes", quantity: 9 },
+  { id: "queso-suizo", name: "Queso suizo", category: "quesos", quantity: 10 },
+  { id: "queso-cheddar", name: "Queso cheddar", category: "quesos", quantity: 10 },
+  { id: "queso-provolone", name: "Queso provolone", category: "quesos", quantity: 8 },
+  { id: "mayonesa", name: "Mayonesa", category: "aderezos", quantity: 20 },
+  { id: "mostaza", name: "Mostaza", category: "aderezos", quantity: 20 },
+  { id: "salsa-chipotle", name: "Salsa chipotle", category: "aderezos", quantity: 12 },
+  { id: "salsa-bbq", name: "Salsa BBQ", category: "aderezos", quantity: 12 },
+];
 const kitchenClients = new Set<WSContext<WebSocket>>();
 const validKitchenStatuses: KitchenOrderStatus[] = [
   "nuevo",
-  "en preparación",
+  "en preparacion",
   "listo",
 ];
+const categoryLabels: Record<IngredientCategory, string> = {
+  pan: "Pan",
+  vegetales: "Vegetales",
+  carnes: "Carnes",
+  quesos: "Quesos",
+  aderezos: "Aderezos",
+};
+const ingredientAliases: Record<string, string[]> = {
+  "pan-blanco": ["white bread", "blanco"],
+  "pan-integral": ["whole wheat", "wheat bread", "integral"],
+  "pan-centeno": ["rye", "rye bread", "centeno"],
+  lechuga: ["lettuce"],
+  tomate: ["tomato"],
+  cebolla: ["onion"],
+  pepinillos: ["pickles", "pickle"],
+  pavo: ["turkey"],
+  jamon: ["ham", "jamon", "jamón"],
+  res: ["roast beef", "beef", "carne", "carne de res"],
+  pollo: ["chicken"],
+  "queso-suizo": ["swiss", "swiss cheese", "suizo"],
+  "queso-cheddar": ["cheddar"],
+  "queso-provolone": ["provolone"],
+  mayonesa: ["mayo", "mayonnaise"],
+  mostaza: ["mustard"],
+  "salsa-chipotle": ["chipotle"],
+  "salsa-bbq": ["bbq", "barbecue"],
+};
 
 function extractOrderItems(orderSummary: string): string[] {
   return orderSummary
@@ -61,11 +110,54 @@ function extractOrderItems(orderSummary: string): string[] {
     .filter(Boolean);
 }
 
+function normalizeIngredientName(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+}
+
+function findIngredient(value: string): KitchenIngredient | undefined {
+  const normalizedValue = normalizeIngredientName(value);
+  return kitchenIngredients.find((ingredient) => {
+    const names = [ingredient.name, ingredient.id, ...(ingredientAliases[ingredient.id] ?? [])];
+    return names.some((name) => normalizeIngredientName(name) === normalizedValue);
+  });
+}
+
+function formatAvailableIngredients(): string {
+  return (Object.keys(categoryLabels) as IngredientCategory[])
+    .map((category) => {
+      const available = kitchenIngredients
+        .filter((ingredient) => ingredient.category === category && ingredient.quantity > 0)
+        .map((ingredient) => `${ingredient.name} (${ingredient.quantity})`);
+      return `${categoryLabels[category]}: ${available.length ? available.join(", ") : "sin stock"}`;
+    })
+    .join("\n");
+}
+
+function buildInventorySystemMessage(): string {
+  return `Inventario actual disponible:\n${formatAvailableIngredients()}\n\nUsa este inventario como contexto interno. No lo leas completo. Cuando debas ofrecer opciones, menciona solo la categoria del paso actual. No ofrezcas ni aceptes ingredientes con stock 0. Si el cliente pide un ingrediente agotado, responde que no hay en este momento y ofrece alternativas disponibles de la misma categoria.`;
+}
+
 function broadcastKitchenEvent(event: KitchenServerEvent) {
   const payload = JSON.stringify(event);
   for (const client of kitchenClients) {
     client.send(payload);
   }
+}
+
+function updateIngredientStock(
+  ingredientId: string,
+  quantity: number
+): KitchenIngredient | undefined {
+  const ingredient = kitchenIngredients.find((candidate) => candidate.id === ingredientId);
+  if (!ingredient) return undefined;
+
+  ingredient.quantity = Math.max(0, Math.floor(quantity));
+  broadcastKitchenEvent({ type: "ingredient_stock_updated", ingredient });
+  return ingredient;
 }
 
 function createKitchenOrder(orderSummary: string): KitchenOrder {
@@ -93,16 +185,40 @@ function updateKitchenOrderStatus(
   return order;
 }
 
+const getAvailableIngredients = tool(
+  async () => {
+    return formatAvailableIngredients();
+  },
+  {
+    name: "get_available_ingredients",
+    description:
+      "Consulta el inventario actual antes de ofrecer ingredientes al cliente.",
+    schema: z.object({}),
+  }
+);
+
 const addToOrder = tool(
   async ({ item, quantity }) => {
-    return `Added ${quantity} x ${item} to the order.`;
+    const ingredient = findIngredient(item);
+    if (!ingredient) {
+      return `${item} no esta en el menu. Ofrece solo ingredientes disponibles del inventario.`;
+    }
+    if (ingredient.quantity <= 0) {
+      return `No hay ${ingredient.name} en este momento. Ofrece alternativas disponibles de la categoria ${categoryLabels[ingredient.category]}.`;
+    }
+    if (quantity > ingredient.quantity) {
+      return `Solo hay ${ingredient.quantity} unidades de ${ingredient.name}. Pide al cliente ajustar la cantidad.`;
+    }
+
+    return `Agregado al pedido: ${quantity} x ${ingredient.name}.`;
   },
   {
     name: "add_to_order",
-    description: "Add an item to the customer's sandwich order.",
+    description:
+      "Agrega un ingrediente disponible al pedido del cliente. Valida stock antes de aceptar.",
     schema: z.object({
-      item: z.string(),
-      quantity: z.number(),
+      item: z.string().describe("Nombre del ingrediente en español"),
+      quantity: z.number().int().positive(),
     }),
   }
 );
@@ -110,24 +226,33 @@ const addToOrder = tool(
 const confirmOrder = tool(
   async ({ orderSummary }) => {
     const order = createKitchenOrder(orderSummary);
-    return `Order ${order.id} confirmed: ${orderSummary}. Sending to kitchen.`;
+    return `Pedido ${order.id} confirmado: ${orderSummary}. Enviado a cocina.`;
   },
   {
     name: "confirm_order",
-    description: "Confirm the final order with the customer.",
+    description: "Confirma el pedido final con el cliente y lo envia a cocina.",
     schema: z.object({
-      orderSummary: z.string().describe("Summary of the order"),
+      orderSummary: z.string().describe("Resumen del pedido en español"),
     }),
   }
 );
 
 const systemPrompt = `
-You are a helpful sandwich shop assistant. Your goal is to take the user's order.
-Be concise and friendly.
+Eres un asistente de voz para una tienda de sandwiches. Tu objetivo es tomar el pedido del cliente en español.
+Se breve, claro y amable.
 
-Available toppings: lettuce, tomato, onion, pickles, mayo, mustard.
-Available meats: turkey, ham, roast beef.
-Available cheeses: swiss, cheddar, provolone.
+Reglas obligatorias:
+1. Todos los nombres de productos e ingredientes deben decirse en español.
+2. Primero pregunta el tipo de pan.
+3. Luego pregunta los vegetales.
+4. Luego pregunta la carne.
+5. Luego pregunta si desea queso.
+6. Luego pregunta el aderezo.
+7. Nunca ofrezcas ingredientes con stock 0.
+8. Si el cliente pide un ingrediente agotado, di que no hay en este momento y ofrece alternativas disponibles.
+9. Usa add_to_order para agregar cada ingrediente aceptado.
+10. Usa confirm_order solo cuando el cliente confirme el pedido completo.
+11. No leas el inventario completo al cliente. Solo ofrece las opciones relevantes del paso actual.
 
 ${CARTESIA_TTS_SYSTEM_PROMPT}
 `;
@@ -239,7 +364,12 @@ async function* agentStream(
     yield event;
     if (event.type === "stt_output") {
       const stream = await agent.stream(
-        { messages: [new HumanMessage(event.transcript)] },
+        {
+          messages: [
+            new SystemMessage(buildInventorySystemMessage()),
+            new HumanMessage(event.transcript),
+          ],
+        },
         {
           configurable: { thread_id: threadId },
           streamMode: "messages",
@@ -370,7 +500,9 @@ async function* ttsStream(
   }
 }
 
-app.get("/api/orders", (c) => c.json({ orders: kitchenOrders }));
+app.get("/api/orders", (c) =>
+  c.json({ orders: kitchenOrders, ingredients: kitchenIngredients })
+);
 
 app.get("/kitchen", (c) =>
   c.html(readFileSync(path.join(STATIC_DIR, "index.html"), "utf-8"))
@@ -386,6 +518,7 @@ app.get(
           JSON.stringify({
             type: "orders_snapshot",
             orders: kitchenOrders,
+            ingredients: kitchenIngredients,
           } satisfies KitchenServerEvent)
         );
       },
@@ -396,6 +529,9 @@ app.get(
           validKitchenStatuses.includes(message.status)
         ) {
           updateKitchenOrderStatus(message.orderId, message.status);
+        }
+        if (message.type === "update_ingredient_stock") {
+          updateIngredientStock(message.ingredientId, message.quantity);
         }
       },
       onClose(_, ws) {
