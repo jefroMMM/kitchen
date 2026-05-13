@@ -185,20 +185,12 @@ function updateKitchenOrderStatus(
   return order;
 }
 
-const getAvailableIngredients = tool(
-  async () => {
-    return formatAvailableIngredients();
-  },
-  {
-    name: "get_available_ingredients",
-    description:
-      "Consulta el inventario actual antes de ofrecer ingredientes al cliente.",
-    schema: z.object({}),
-  }
-);
-
 const addToOrder = tool(
   async ({ item, quantity }) => {
+    if (!item || !quantity) {
+      return "Faltan datos para agregar el ingrediente. Pregunta de nuevo de forma breve.";
+    }
+
     const ingredient = findIngredient(item);
     if (!ingredient) {
       return `${item} no esta en el menu. Ofrece solo ingredientes disponibles del inventario.`;
